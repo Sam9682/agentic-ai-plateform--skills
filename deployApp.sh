@@ -44,15 +44,29 @@ COMMAND=${1:-help}
 # Keep the raw second argument so we can tell "not provided" from the default.
 ARG_USER_ID_OR_NAME="${2-}"
 
+# Configuration
+ENV_FILE=".env.prod"
+
+# Prefer the deployment domain recorded in the env file so that derived values
+# (OPCP_API_BASE, USER_EMAIL) point at the real DNS name instead of a hardcoded
+# one. An explicit DOMAIN (environment variable or conf/deploy.ini) still wins.
+if [[ -z "${DOMAIN:-}" && -f "$ENV_FILE" ]]; then
+    DOMAIN="$(sed -n 's/^[[:space:]]*DOMAIN[[:space:]]*=[[:space:]]*//p' "$ENV_FILE" | tail -n1 | xargs)"
+fi
+
+DOMAIN=${DOMAIN:-"softfluid.fr"}
+EMAIL=${EMAIL:-"admin@softfluid.fr"}
+
 # Defaults (may be overridden by CLI args and/or resolve_identity()).
 USER_ID=${2:-0}
 USER_NAME=${3:-"admin"}
-USER_EMAIL=${4:-"admin@agentic-ai-plateform.com"}
+USER_EMAIL=${4:-"admin@${DOMAIN}"}
 DESCRIPTION=${5:-"Basic Admin User"}
 
 # opcp-explorer API used as a last-resort source for identity resolution.
 # A bearer token may be supplied via OPCP_API_TOKEN for authenticated calls.
-OPCP_API_BASE=${OPCP_API_BASE:-"https://agentic-ai-plateform.com/api"}
+# Default to the deployment's own domain so the lookup hits the real API.
+OPCP_API_BASE=${OPCP_API_BASE:-"https://${DOMAIN}/api"}
 OPCP_API_TOKEN=${OPCP_API_TOKEN:-""}
 
 RANGE_START=6000
@@ -76,11 +90,6 @@ PORT_NAMES=(
     HTTPS_PORT4 HTTP_PORT4
     HTTPS_PORT5 HTTP_PORT5
 )
-
-# Configuration
-DOMAIN=${DOMAIN:-"softfluid.fr"}
-EMAIL=${EMAIL:-"admin@softfluid.fr"}
-ENV_FILE=".env.prod"
 
 # Resolve the deployment identity (USER_ID / USER_NAME / APPLICATION_NAME).
 #
