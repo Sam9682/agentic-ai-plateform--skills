@@ -300,8 +300,7 @@ ensure_env_file() {
         chmod 600 ".env"
         log_info ".env created from .env.example ✅"
     else
-        log_error ".env not found and .env.example is missing; cannot create .env"
-        return 1
+        log_warn ".env not found and no .env.example to copy; continuing without .env"
     fi
 }
 

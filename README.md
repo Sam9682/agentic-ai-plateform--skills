@@ -186,6 +186,15 @@ HTTP_PORT5 = HTTPS_PORT5 + 1
 
 **Purpose**: Create secure environment file and nginx configuration.
 
+**Steps for the `.env` file** (runs first):
+
+Services in `docker-compose.yml` may reference `.env` through `env_file`. If that file is missing, `docker-compose up` fails with `env file .../.env not found`. So:
+1. If `.env` already exists, leave it untouched.
+2. Else if `.env.example` exists, copy it to `.env` and set file permissions to 600.
+3. Else log a warning and continue (the application does not need `.env`).
+
+Note: the copied `.env` only holds the example values. Fill in real secrets if the application needs them.
+
 **Steps for Secrets**:
 1. Check if `.env.prod` file exists
 2. If not exists:

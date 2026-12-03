@@ -37,7 +37,15 @@ for name in "${PORT_NAMES[@]}"; do
     offset=$((offset + 1))
 done
 
-#### 3. Generate Secrets (only if .env.prod doesn't exist)
+#### 3. Create the .env file (only if .env doesn't exist). Services in docker-compose.yml may reference .env via env_file; if it is missing, docker-compose fails with "env file .../.env not found". If {{APPLICATION_FOLDER}}/.env.example exists, copy it to .env. If neither file exists, go to next step. You can use the following command:
+
+cd {{APPLICATION_FOLDER}}
+if [[ ! -f .env && -f .env.example ]]; then
+    cp .env.example .env
+    chmod 600 .env
+fi
+
+#### 4. Generate Secrets (only if .env.prod doesn't exist)
 
 DB_PASSWORD=$(openssl rand -base64 32 | tr -d "=+/" | cut -c1-25)
 JWT_SECRET=$(openssl rand -base64 32 | tr -d "=+/" | cut -c1-32)
@@ -57,16 +65,16 @@ chmod 600 .env.prod
 
 
 
-#### 4. Generate Nginx Configuration. If {{APPLICATION_FOLDER}}/conf/nginx.conf.template file exists, then use nginx.conf.template to create nginx.conf. If the file does not exists, then go to next step. You can use the following command:
+#### 5. Generate Nginx Configuration. If {{APPLICATION_FOLDER}}/conf/nginx.conf.template file exists, then use nginx.conf.template to create nginx.conf. If the file does not exists, then go to next step. You can use the following command:
 
 sed "s/\$\U\S\E\R\_\I\D/{$USER_ID}/g" {{APPLICATION_FOLDER}}/conf/nginx.conf.template > {{APPLICATION_FOLDER}}/conf/nginx.conf
 
 
-#### 5. Start the docker services using following command:
+#### 6. Start the docker services using following command:
 
 HTTPS_PORT=$HTTPS_PORT HTTP_PORT=$HTTP_PORT HTTPS_PORT1=$HTTPS_PORT1 HTTP_PORT1=$HTTP_PORT1 HTTPS_PORT2=$HTTPS_PORT2 HTTP_PORT2=$HTTP_PORT2 HTTPS_PORT3=$HTTPS_PORT3 HTTP_PORT3=$HTTP_PORT3 HTTPS_PORT4=$HTTPS_PORT4 HTTP_PORT4=$HTTP_PORT4 HTTPS_PORT5=$HTTPS_PORT5 HTTP_PORT5=$HTTP_PORT5 USER_ID=$USER_ID docker-compose -p "$NAME_OF_APPLICATION-$USER_ID-$HTTPS_PORT" -f docker-compose.yml --env-file .env.prod up -d
 
-#### 6. Configure Firewall (UFW has to be available). Use the following commands to allow incoming socket flow for the service:
+#### 7. Configure Firewall (UFW has to be available). Use the following commands to allow incoming socket flow for the service:
 
 if command -v ufw &> /dev/null; then
     sudo ufw allow $HTTPS_PORT/tcp
@@ -84,7 +92,7 @@ if command -v ufw &> /dev/null; then
     sudo ufw --force enable
 fi
 
-#### 7. Verify the docker service is up and running using the following command:
+#### 8. Verify the docker service is up and running using the following command:
 
 curl -f -s "https://${DOMAIN}:${HTTPS_PORT}/" || true
 
