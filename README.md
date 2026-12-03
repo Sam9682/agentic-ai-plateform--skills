@@ -1,6 +1,104 @@
+# agentic-ai-plateform — Skills, Agents & Deployment Guide
+
+This repository holds the operational building blocks used by the **agentic-ai-plateform** control plane to deploy and operate containerized applications on behalf of users:
+
+- **`deployApp.sh`** — the reference deployment script every platform-compliant application ships with (start / stop / restart / ps / logs).
+- **`shai/skills/`** — skills for the [shai](https://github.com/ovh/shai) agent CLI, one per platform operation.
+- **`shai/agents/`** — ready-to-use shai agent configurations.
+- **`*_context.md`** — prompt templates the platform sends to an AI agent for each operation (the same procedures as the skills, in template form).
+
+## Repository Layout
+
+```
+.
+├── deployApp.sh                       # Reference deployment script
+├── README.md                          # This guide
+├── README_SPECIFY.md                  # User guide for the SPECIFY feature
+├── *_context.md                       # Operation prompt templates (see below)
+└── shai/
+    ├── agents/
+    │   └── AGENTS_CONTROL_AGENT.config.json
+    └── skills/
+        ├── AGENTS_CONTROL/SKILL.md
+        ├── BACKUP_DATABASE/SKILL.md
+        ├── CLEAN_DATABASE/SKILL.md
+        ├── MAKE_APP_COMPLIANT/SKILL.md
+        ├── MODIFY_CODE/SKILL.md
+        ├── RESTORE_DATABASE/SKILL.md
+        ├── SPECIFY_FEATURE/SKILL.md
+        ├── START_APP/SKILL.md
+        ├── STATUS_APP/SKILL.md
+        ├── STOP_APP/SKILL.md
+        └── VERIFY_APP_COMPLIANCE/SKILL.md
+```
+
+## Context Templates
+
+Each `*_context.md` file is a prompt template for one platform operation. The platform substitutes the placeholders before handing the prompt to an agent:
+
+| Placeholder | Meaning |
+|---|---|
+| `{{APPLICATION_FOLDER}}` | Absolute path of the deployed application |
+| `{{APPLICATION_NAME}}` | Application name |
+| `{{USER_ID}}` | Numeric ID of the user owning the instance |
+| `{{MESSAGE}}` | Free-text user request (SPECIFY) |
+| `REPO_GITHUB_URL` | Git remote of the application (SPECIFY / MODIFY) |
+
+| Template | Operation |
+|---|---|
+| `START_context.md` | Check prerequisites, compute ports, build and start the containers |
+| `STOP_context.md` | Stop and remove the user's containers |
+| `RESTART_context.md` | Restart containers without rebuilding |
+| `PS_context.md` | Report status as JSON |
+| `LOGS_context.md` | Show container logs |
+| `BACKUP_DATABASE_context.md` | Dump the PostgreSQL database |
+| `RESTORE_DATABASE_context.md` | Restore the PostgreSQL database from a dump |
+| `CLEAN_DATABASE_context.md` | Clean the PostgreSQL database |
+| `MODIFY_CODE_context.md` | Apply a code change to the application repository |
+| `SPECIFY_context.md` | Turn a short request into a detailed specification |
+| `VERIFY_APP_COMPLIANCE_context.md` | Audit an application against the platform architecture |
+| `MAKE_APP_COMPLIANT_context.md` | Bring an application into compliance |
+
+## shai Skills and Agents
+
+### Installing
+
+shai looks for skills and agents under `~/.config/shai/`:
+
+```bash
+mkdir -p ~/.config/shai
+cp -r shai/skills shai/agents ~/.config/shai/
+```
+
+### Skills
+
+| Skill | Purpose |
+|---|---|
+| `AGENTS_CONTROL` | Discover, classify, inspect and manage (stop/restart) the agent containers running across the platform's managed servers |
+| `START_APP` | Deploy and start an application instance |
+| `STOP_APP` | Stop an application instance |
+| `STATUS_APP` | Report the status of an application instance |
+| `BACKUP_DATABASE` / `RESTORE_DATABASE` / `CLEAN_DATABASE` | PostgreSQL maintenance for an instance |
+| `MODIFY_CODE` | Modify the application code |
+| `SPECIFY_FEATURE` | Generate a detailed specification from a brief request |
+| `VERIFY_APP_COMPLIANCE` / `MAKE_APP_COMPLIANT` | Platform compliance audit and remediation |
+
+### AGENTS_CONTROL_AGENT
+
+[`shai/agents/AGENTS_CONTROL_AGENT.config.json`](shai/agents/AGENTS_CONTROL_AGENT.config.json) is an autonomous, **read-only** watcher that:
+
+1. Runs the `AGENTS_CONTROL` skill in a background loop (default every 60 s) against the control plane (`PLATFORM_URL`, default `https://agentic-ai-plateform.com`), using `GET /api/agent-control/containers?live=1`.
+2. Checks that the response is valid (`success == true`, `containers` array present) and logs unreachable servers.
+3. Raises a desktop pop-up (`notify-send`, falling back to `zenity`, `kdialog`, then `wall`) when running containers have `confidence_score >= 0.7`. It only notifies again when that set of containers changes.
+4. Writes its PID to `/tmp/agents_control_agent.pid` and its log to `/tmp/agents_control_agent.log`. Stop it with `kill $(cat /tmp/agents_control_agent.pid)`.
+
+Required environment: `PLATFORM_USER`, `PLATFORM_PASSWORD` (optionally `PLATFORM_URL`). It uses the OVHcloud `Qwen3.5-397B-A17B` model.
+
+---
+
 # Application Deployment Guide
 
-This guide describes the deployment operations for the application. An AI agent can use these instructions to install, manage, and verify the application.
+The rest of this document describes the deployment operations implemented by `deployApp.sh`. An AI agent can use these instructions to install, manage, and verify the application.
 
 ## Prerequisites
 
@@ -21,6 +119,40 @@ The deployment script loads configuration from `./conf/deploy.ini` which should 
 - `RANGE_RESERVED`: Number of ports reserved per user (default: 100)
 - `APPLICATION_IDENTITY_NUMBER`: Application identifier for port calculation
 - `RANGE_PORTS_PER_APPLICATION`: Ports per application (default: 12)
+
+Environment variables read by the script:
+- `DOMAIN` / `EMAIL`: Domain and contact email used for SSL certificates and `.env.prod`
+- `OPCP_API_BASE`: Platform API used to resolve a USER_ID from a user name (default: `https://agentic-ai-plateform.com/api`)
+- `OPCP_API_TOKEN`: Optional bearer token for the platform API
+
+The set of ports is defined in a single place: the `PORT_NAMES` array in `deployApp.sh`. To add or remove a port, edit only that array and `RANGE_PORTS_PER_APPLICATION`.
+
+## Command Line and Identity Resolution
+
+```
+./deployApp.sh [COMMAND] [[USER_ID] OR [USER_NAME]] [USER_EMAIL] [DESCRIPTION]
+```
+
+| Command | Aliases |
+|---|---|
+| `start` | `-s`, `--start` |
+| `stop` | `-k`, `--stop` |
+| `restart` | `-r`, `--restart` |
+| `ps` | `-p`, `--ps` |
+| `logs` | `-l`, `--logs` |
+| `help` | `-h`, `--help` |
+
+The second argument can be a **numeric USER_ID** or a **USER_NAME**:
+
+- **Numeric**: used directly as `USER_ID`.
+- **User name**: `USER_ID` is looked up automatically (see below).
+- **Omitted**: everything is worked out from the folder path. `APPLICATION_NAME` is the current folder and `USER_NAME` is the parent folder (e.g. `~/deployments/admin/my-app` → `USER_NAME=admin`, `APPLICATION_NAME=my-app`).
+
+When `USER_ID` must be looked up, the script tries, in order:
+1. Docker container names matching `*<APPLICATION_NAME>-<USER_ID>-<PORT>`.
+2. The platform API: `GET ${OPCP_API_BASE}/users/id?username=<USER_NAME>` (needs `curl` and `jq`).
+
+If both fail, it warns and uses `USER_ID=0`.
 
 Port calculation formula:
 ```
@@ -332,6 +464,14 @@ Shows logs from all containers by:
 
 # Stop services
 ./deployApp.sh stop 1
+
+# Resolve USER_ID from a user name
+./deployApp.sh start john
+
+# Run from the application folder: identity is derived from the path
+cd ~/deployments/john/my-app
+./deployApp.sh ps
+./deployApp.sh stop
 ```
 
 ## Firewall Configuration (Optional)

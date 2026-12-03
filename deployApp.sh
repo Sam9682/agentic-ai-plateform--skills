@@ -47,12 +47,12 @@ ARG_USER_ID_OR_NAME="${2-}"
 # Defaults (may be overridden by CLI args and/or resolve_identity()).
 USER_ID=${2:-0}
 USER_NAME=${3:-"admin"}
-USER_EMAIL=${4:-"admin@softfluid.fr"}
+USER_EMAIL=${4:-"admin@agentic-ai-plateform.com"}
 DESCRIPTION=${5:-"Basic Admin User"}
 
 # opcp-explorer API used as a last-resort source for identity resolution.
 # A bearer token may be supplied via OPCP_API_TOKEN for authenticated calls.
-OPCP_API_BASE=${OPCP_API_BASE:-"https://opcp-psmc.com/api"}
+OPCP_API_BASE=${OPCP_API_BASE:-"https://agentic-ai-plateform.com/api"}
 OPCP_API_TOKEN=${OPCP_API_TOKEN:-""}
 
 RANGE_START=6000
