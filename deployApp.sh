@@ -153,13 +153,16 @@ resolve_identity() {
 resolve_user_id_from_docker() {
     local names=""
 
-    # Prefer `docker compose ps -a` (compose v2). Fall back to plain docker.
-    if docker compose version &> /dev/null; then
-        names="$(docker compose ps -a --format '{{.Name}}' 2>/dev/null)"
-    fi
-    # Always append plain docker names too: compose may list containers that
-    # do not carry the USER_ID/PORT convention.
-    names+=$'\n'"$(docker ps -a --format '{{.Names}}' 2>/dev/null)"
+    # Only consider containers that belong to THIS deployment directory. The
+    # docker daemon is shared between users (e.g. admin/ai-haccp and
+    # lebouzou/ai-haccp), so matching on names alone would return another
+    # user's USER_ID. Containers are attributed through the compose label
+    # "com.docker.compose.project.working_dir".
+    local name workdir
+    while IFS=$'\t' read -r name workdir; do
+        [[ -z "$name" ]] && continue
+        [[ "$workdir" == "$PWD" ]] && names+="${name}"$'\n'
+    done < <(docker ps -a --format '{{.Names}}\t{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null)
 
     [[ -z "$names" ]] && return 0
 
@@ -188,10 +191,19 @@ resolve_user_id_from_api() {
 
     # No authentication is required for this endpoint. Correct path is
     # "/users/id?username=<name>", which returns e.g. {"id":1,"username":"admin"}.
-    local url="${OPCP_API_BASE}/users/id?username=${USER_NAME}"
+    # Try the configured base first, then the host of PUBLIC_BASE_URL from .env
+    # (DOMAIN in .env.prod may not be the host serving the API).
+    local bases=("$OPCP_API_BASE") pub_host
+    if [[ -f .env ]]; then
+        pub_host="$(sed -n 's/^PUBLIC_BASE_URL=//p' .env | tail -n1 | sed -E 's#^https?://([^/]+).*#\1#')"
+        [[ -n "$pub_host" ]] && bases+=("https://${pub_host}/api")
+    fi
 
-    local response
-    response="$(curl -fsS "$url" 2>/dev/null)" || return 0
+    local base response=""
+    for base in "${bases[@]}"; do
+        response="$(curl -fsS -m 10 "${base}/users/id?username=${USER_NAME}" 2>/dev/null)" && [[ -n "$response" ]] && break
+        response=""
+    done
     [[ -z "$response" ]] && return 0
 
     # Accept several common response shapes:
