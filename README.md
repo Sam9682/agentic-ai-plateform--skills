@@ -1,362 +1,142 @@
-# Application Deployment Guide
+# OPCP workspace
 
-This guide describes the deployment operations for the application. An AI agent can use these instructions to install, manage, and verify the application.
+Member web platform for the OPCP workspace. It provides a forum, a document space, events and tasks, OPCP installation prerequisites, and an AI assistant (the Oracle) with an OPCP RAG companion. The stack is a FastAPI backend, a React/Vite frontend and PostgreSQL with pgvector, deployed with Docker Compose behind nginx.
 
-## Prerequisites
+## Features
 
-Before starting deployment, ensure the following are installed:
-- Docker (check with `docker --version`)
-- Docker Compose (check with `docker-compose --version`)
-- OpenSSL for generating secrets
-- curl for health checks
-- jq for JSON processing
+- **Accounts**: registration with email verification, password reset, 2FA (TOTP or email code), roles (visitor, member, administrator), membership status
+- **Forum**: topics and posts, admin moderation, public read-only views
+- **Documents**: document space with access levels; files in `docs/to_publish/` are published automatically
+- **Document adapter**: rewrites a PDF/Word document for a target audience with AI, then exports it to PDF or DOCX
+- **Oracle AI**: chat assistant with streamed answers. Providers: Shai (OVH AI Endpoints), OPCP Companion (RAG over pgvector), OpenAI, Kiro CLI
+- **Prerequisites**: per-installation OPCP prerequisite questionnaires, with live OpenStack server retrieval
+- **Events and tasks**: event registration with iCal export and email reminders; private tasks with assignees
+- **Administration**: member management, audit and login logs, activity report, announcements, AI provider toggles, forum and encryption settings
+- **Compliance and security**: GDPR data export and deletion, rate limiting, optional database field encryption
+- **Operations**: local and S3/OVH database backups and restore scripts
+- **Payments** (backend only): Stripe and PayPal membership payments with PDF invoices
 
-The script should NOT be run as root user.
+## Tech stack
+
+| Layer | Technology |
+|-------|------------|
+| Backend | Python 3.11, FastAPI, SQLAlchemy 2, Alembic, APScheduler, slowapi |
+| Database | PostgreSQL 15 with pgvector (`pgvector/pgvector:pg15`) |
+| Frontend | React 19, TypeScript, Vite 7, Tailwind CSS, react-router |
+| AI | OVH AI Endpoints (OpenAI-compatible), OpenAI, Kiro CLI |
+| Tests | pytest + Hypothesis (backend); Vitest + Testing Library + fast-check (frontend) |
+| Infrastructure | Docker Compose, nginx (TLS reverse proxy) |
+
+## Quick start
+
+### Docker (recommended)
+
+```bash
+git submodule update --init         # deployApp.sh lives in the ai-swautomorph--shared submodule
+cp .env.example .env                 # set SECRET_KEY, SMTP_*, SHAI_API_KEY, ...
+./deployApp.sh start <USER_ID>
+```
+
+The application is served at `https://<DOMAIN>:<HTTPS_PORT>`, where `HTTPS_PORT = 6024 + 100 × USER_ID`. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for ports, TLS and a plain `docker compose up` alternative.
+
+On an empty database, the default administrator is `admin@opcp-psmc.com` / `Admin1234!`. Change the password right away.
+
+To build the RAG index for the OPCP Companion:
+
+```bash
+docker compose --profile ingest run --rm ingest
+```
+
+### Local development
+
+```bash
+python -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env                 # DATABASE_URL must point to a PostgreSQL with pgvector
+alembic upgrade head
+uvicorn app.main:app --reload        # API on :8000, OpenAPI UI at /docs
+
+cd frontend
+npm install
+VITE_API_BASE_URL=http://localhost:8000/api npm run dev   # UI on :3000
+```
 
 ## Configuration
 
-The deployment script loads configuration from `./conf/deploy.ini` which should define:
-- `NAME_OF_APPLICATION`: Application name
-- `RANGE_START`: Starting port range (default: 6000)
-- `RANGE_RESERVED`: Number of ports reserved per user (default: 100)
-- `APPLICATION_IDENTITY_NUMBER`: Application identifier for port calculation
-- `RANGE_PORTS_PER_APPLICATION`: Ports per application (default: 12)
+All settings come from environment variables or `.env` (`app/config.py`). The main ones:
 
-Port calculation formula:
+| Variable | Purpose |
+|----------|---------|
+| `SECRET_KEY` | JWT signing key (required) |
+| `DATABASE_URL` | PostgreSQL connection |
+| `ALLOWED_ORIGINS` | CORS origins |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Outgoing email |
+| `SHAI_API_KEY`, `SHAI_API_URL`, `SHAI_MODEL` | Default AI provider |
+| `OVH_AI_ENDPOINT`, `OVH_AI_TOKEN`, `LLM_*`, `EMBEDDING_*` | OPCP Companion (RAG) |
+| `DB_ENCRYPTION_KEY` | Optional field-encryption key |
+| `KEY_DECRYPT_INFORMATIONS_OPCP` | Decrypts the OPCP reference docs in `docs/opcp_external_docs` (stored encrypted) |
+
+Full list: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
+## Project structure
+
 ```
-PORT_RANGE_BEGIN = RANGE_START + USER_ID * RANGE_RESERVED
-HTTPS_PORT = PORT_RANGE_BEGIN + APPLICATION_IDENTITY_NUMBER * RANGE_PORTS_PER_APPLICATION   # main web interface
-HTTP_PORT = HTTPS_PORT + 1
-HTTPS_PORT1 = HTTP_PORT + 1
-HTTP_PORT1 = HTTPS_PORT1 + 1
-HTTPS_PORT2 = HTTP_PORT1 + 1
-HTTP_PORT2 = HTTPS_PORT2 + 1
-HTTPS_PORT3 = HTTP_PORT2 + 1
-HTTP_PORT3 = HTTPS_PORT3 + 1
-HTTPS_PORT4 = HTTP_PORT3 + 1
-HTTP_PORT4 = HTTPS_PORT4 + 1
-HTTPS_PORT5 = HTTP_PORT4 + 1
-HTTP_PORT5 = HTTPS_PORT5 + 1
-```
-
-## Operation 1: Check Prerequisites
-
-**Purpose**: Verify that Docker and Docker Compose are installed and accessible.
-
-**Steps**:
-1. Check if Docker is installed: `command -v docker`
-2. Check if Docker Compose is installed: `command -v docker-compose`
-3. Exit with error if either is missing
-
-**Command**: This is part of the `start` operation.
-
-## Operation 2: Generate Secrets and Configuration
-
-**Purpose**: Create secure environment file and nginx configuration.
-
-**Steps for Secrets**:
-1. Check if `.env.prod` file exists
-2. If not exists:
-   - Generate secure DB password: `openssl rand -base64 32 | tr -d "=+/" | cut -c1-25`
-   - Generate JWT secret: `openssl rand -base64 32 | tr -d "=+/" | cut -c1-32`
-   - Create `.env.prod` with PostgreSQL settings (POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, DATABASE_URL), JWT_SECRET, DOMAIN, API_URL, SSL_EMAIL, REACT_APP_API_URL
-   - Set file permissions to 600
-
-**Steps for Nginx Config**:
-1. Check if `conf/nginx.conf.template` exists
-2. Replace `${USER_ID}` placeholder with actual USER_ID value
-3. Save as `conf/nginx.conf`
-
-**Command**: This is part of the `start` operation.
-
-## Operation 3: Setup SSL Certificates
-
-**Purpose**: Configure SSL certificates for HTTPS access.
-
-**Steps**:
-1. Create `ssl/` directory if it doesn't exist
-2. Remove any existing directories that should be files (ssl/fullchain.pem, ssl/privkey.pem)
-3. Check for existing certificates in multiple locations:
-   - If `~/.ssh/fullchain_domain.crt` AND `~/.ssh/privateKey_domain.key` exist:
-     - Copy to `ssl/fullchain.pem` and `ssl/privkey.pem`
-   - Else if `ssl/fullchain_domain.crt` AND `ssl/privateKey_domain.key` exist:
-     - Copy to `ssl/fullchain.pem` and `ssl/privkey.pem`
-4. Else if certbot is installed:
-   - Stop nginx if running: `sudo systemctl stop nginx`
-   - Obtain certificate: `sudo certbot certonly --standalone -d $DOMAIN --email $EMAIL --agree-tos --non-interactive --quiet`
-   - Copy certificates from `/etc/letsencrypt/live/$DOMAIN/` to `ssl/`
-5. Else create self-signed certificate:
-   - `openssl req -x509 -nodes -days 365 -newkey rsa:2048 -keyout ssl/privkey.pem -out ssl/fullchain.pem -subj "/C=US/ST=State/L=City/O=Organization/CN=$DOMAIN"`
-6. Verify certificates are files (not directories) and set proper permissions
-
-**Command**: This is part of the `start` operation.
-
-## Operation 4: Deploy Services
-
-**Purpose**: Build and start Docker containers with proper configuration.
-
-**Steps**:
-1. Stop existing services:
-   ```bash
-   HTTPS_PORT=$HTTPS_PORT HTTP_PORT=$HTTP_PORT HTTPS_PORT1=$HTTPS_PORT1 HTTP_PORT1=$HTTP_PORT1 HTTPS_PORT2=$HTTPS_PORT2 HTTP_PORT2=$HTTP_PORT2 HTTPS_PORT3=$HTTPS_PORT3 HTTP_PORT3=$HTTP_PORT3 HTTPS_PORT4=$HTTPS_PORT4 HTTP_PORT4=$HTTP_PORT4 HTTPS_PORT5=$HTTPS_PORT5 HTTP_PORT5=$HTTP_PORT5 USER_ID=$USER_ID \
-   docker-compose -p "$NAME_OF_APPLICATION-$USER_ID-$HTTPS_PORT" -f docker-compose.yml down
-   ```
-
-2. Build Docker images:
-   ```bash
-   HTTPS_PORT=$HTTPS_PORT HTTP_PORT=$HTTP_PORT HTTPS_PORT1=$HTTPS_PORT1 HTTP_PORT1=$HTTP_PORT1 HTTPS_PORT2=$HTTPS_PORT2 HTTP_PORT2=$HTTP_PORT2 HTTPS_PORT3=$HTTPS_PORT3 HTTP_PORT3=$HTTP_PORT3 HTTPS_PORT4=$HTTPS_PORT4 HTTP_PORT4=$HTTP_PORT4 HTTPS_PORT5=$HTTPS_PORT5 HTTP_PORT5=$HTTP_PORT5 USER_ID=$USER_ID \
-   docker-compose -p "$NAME_OF_APPLICATION-$USER_ID-$HTTPS_PORT" -f docker-compose.yml build --no-cache --build-arg PIP_UPGRADE=1
-   ```
-
-3. Start services:
-   ```bash
-   HTTPS_PORT=$HTTPS_PORT HTTP_PORT=$HTTP_PORT HTTPS_PORT1=$HTTPS_PORT1 HTTP_PORT1=$HTTP_PORT1 HTTPS_PORT2=$HTTPS_PORT2 HTTP_PORT2=$HTTP_PORT2 HTTPS_PORT3=$HTTPS_PORT3 HTTP_PORT3=$HTTP_PORT3 HTTPS_PORT4=$HTTPS_PORT4 HTTP_PORT4=$HTTP_PORT4 HTTPS_PORT5=$HTTPS_PORT5 HTTP_PORT5=$HTTP_PORT5 USER_ID=$USER_ID \
-   docker-compose -p "$NAME_OF_APPLICATION-$USER_ID-$HTTPS_PORT" -f docker-compose.yml --env-file .env.prod up -d
-   ```
-
-4. Wait 3 seconds for services to initialize
-
-5. Check if services are running by container name pattern:
-   ```bash
-   docker ps -q --filter "name=${NAME_OF_APPLICATION}-.*-${USER_ID}-.*"
-   ```
-
-**Command**: `./deployApp.sh start [USER_ID] [USER_NAME] [USER_EMAIL] [DESCRIPTION]`
-
-## Operation 5: Verify Deployment
-
-**Purpose**: Confirm services are running and accessible.
-
-**Steps**:
-1. Check if services are running by container name pattern:
-   ```bash
-   docker ps -q --filter "name=${NAME_OF_APPLICATION}-.*-${USER_ID}-.*"
-   ```
-
-2. Wait 10 seconds
-
-3. Test API health endpoint:
-   ```bash
-   curl -f -s "https://${DOMAIN}:${HTTPS_PORT}/"
-   ```
-
-4. Return success if services are running (health check is optional)
-
-**Command**: This is part of the `start` operation, or check status with `./deployApp.sh ps [USER_ID]`
-
-## Operation 6: Verify Application Compliance
-
-**Purpose**: Verify if an application is compliant with the ai-swautomorph platform architecture requirements.
-
-**Overview**: The VERIFY_APP_COMPLIANCE feature analyzes an application's structure and configuration against the ai-swautomorph platform reference architecture located at `~/ai-swautomorph`. It generates a detailed compliance report identifying what components are missing, non-compliant, or correctly configured.
-
-**How It Works**:
-1. Analyzes the ai-swautomorph platform requirements (docker-compose.yml, deployApp.sh, configurations)
-2. Inspects the target application structure at APPLICATION_FOLDER
-3. Compares each component against platform requirements
-4. Generates a comprehensive compliance report with:
-   - Compliant components ✅
-   - Missing components ❌
-   - Non-compliant components ⚠️
-   - Configuration issues 🔧
-   - Deployment script compliance 📜
-5. Calculates an overall compliance score
-6. Provides actionable recommendations with priority levels
-
-**Context Template**: Uses `VERIFY_APP_COMPLIANCE_context.md` which verifies:
-- docker-compose.yml structure (ports, volumes, networks, naming)
-- deployApp.sh operations (start, stop, restart, ps, logs)
-- Configuration files (conf/deploy.ini, nginx.conf.template)
-- Environment variable handling
-- SSL certificate management
-- Port calculation formulas
-- Container and project naming patterns
-- Directory structure (ssl/, conf/, scripts/)
-
-**Output**: Detailed compliance report including:
-- Overall compliance score (percentage)
-- Status (COMPLIANT/PARTIALLY COMPLIANT/NON-COMPLIANT)
-- Count of critical, high, medium, and low priority issues
-- Specific recommendations for each issue
-- References to swautomorph examples
-
-**Use Case**: Run before attempting to deploy an application through the swautomorph platform to identify what needs to be fixed.
-
-## Operation 7: Make Application Compliant
-
-**Purpose**: Automatically modify an application to make it fully compliant with the ai-swautomorph platform architecture.
-
-**Overview**: The MAKE_APP_COMPLIANT feature performs automated remediation to bring an application into compliance with swautomorph requirements. It uses the reference architecture at `~/ai-swautomorph` to create or update all necessary deployment infrastructure files.
-
-**How It Works**:
-1. Runs compliance verification to document current state
-2. Creates a git branch for compliance changes
-3. Copies or creates required files from swautomorph reference:
-   - docker-compose.yml with proper port and USER_ID handling
-   - deployApp.sh with all required operations
-   - conf/deploy.ini with application configuration
-   - conf/nginx.conf.template for reverse proxy
-   - SSL directory structure
-   - Environment configuration templates
-   - Backup scripts
-4. Adapts configurations for the specific application
-5. Sets proper file permissions
-6. Tests configuration loading
-7. Commits changes with detailed message
-8. Generates compliance report showing all changes
-
-**Context Template**: Uses `MAKE_APP_COMPLIANT_context.md` which:
-- Preserves application-specific code and business logic
-- Only modifies deployment infrastructure files
-- Follows swautomorph naming conventions exactly
-- Ensures proper port calculation: `PORT_RANGE_BEGIN = RANGE_START + USER_ID * RANGE_RESERVED`
-- Configures container naming: `${NAME_OF_APPLICATION}-.*-${USER_ID}-.*`
-- Sets up all required operations: start, stop, restart, ps, logs
-- Handles SSL certificates and nginx configuration
-- Creates backup functionality
-
-**Critical Requirements**:
-- Does NOT modify application business logic
-- Does NOT change database schemas or data
-- Does NOT alter application-specific environment variables
-- Does NOT remove existing functionality
-- ONLY adds or updates deployment infrastructure
-
-**Output**: Compliance remediation report including:
-- Branch name and commit hash
-- List of files created/modified
-- Compliance status for each component
-- Next steps for testing deployment
-- Specific deployment commands to verify
-
-**Deployment Test Commands**:
-```bash
-cd APPLICATION_FOLDER
-./deployApp.sh start 0 testuser test@example.com "Test deployment"
-./deployApp.sh ps 0
-./deployApp.sh logs 0
-./deployApp.sh stop 0
+opcp-workspace/
+├── app/                      # FastAPI backend
+│   ├── admin/ auth/ users/   # Administration, authentication/2FA, GDPR endpoints
+│   ├── forum/ documents/ events/ tasks/ notifications/ info/
+│   ├── document_adapter/     # AI audience adaptation + PDF/DOCX export
+│   ├── oracle/               # Oracle AI providers, RAG, streaming
+│   ├── prerequisites/        # Installation prerequisites + OpenStack proxy
+│   ├── payments/             # Stripe/PayPal endpoints
+│   ├── security/             # Database field encryption
+│   ├── services/             # Email, storage, document seeding, reminders, payments
+│   ├── middleware/           # Rate limiting
+│   ├── models/               # SQLAlchemy models
+│   ├── main.py               # App, routers, startup lifecycle
+│   ├── config.py             # Settings
+│   └── scheduler.py          # Daily jobs
+├── frontend/                 # React/Vite/TypeScript SPA (src/pages, components, services, i18n)
+├── migrations/               # Alembic migrations
+├── tests/                    # Backend tests (pytest)
+├── scripts/                  # Backup/restore, RAG ingestion, encryption migration, DB access
+├── conf/                     # deploy.ini, nginx.conf.template, shai_context.md (Shai business context)
+├── docs/                     # Documentation + content folders (to_publish/, opcp_external_docs/)
+├── ai-swautomorph--shared/   # Submodule: shared deployment tooling (deployApp.sh)
+├── shared/                   # Submodule: shared Kiro specs
+├── Dockerfile                # Backend image
+└── docker-compose.yml        # postgres, backend-component, frontend, frontend-component (nginx), ingest
 ```
 
-**Use Case**: After running VERIFY_APP_COMPLIANCE and identifying issues, use this operation to automatically fix all compliance problems and prepare the application for swautomorph deployment.
-
-## Operation 8: Specify AI Context for Modifications
-
-**Purpose**: Transform brief user requests into detailed, actionable specifications for application modifications.
-
-**Overview**: The SPECIFY feature acts as an AI assistant that helps users who want to modify an application but aren't sure how to write comprehensive specifications. It analyzes brief descriptions and generates detailed technical specifications that can be used with the MODIFY action.
-
-**How It Works**:
-1. User provides a brief description (1-2 sentences) of desired changes
-2. AI analyzes the request using the `SPECIFY_context.md` template
-3. AI generates a comprehensive specification including:
-   - Clear objectives and scope
-   - Technical requirements and implementation details
-   - Acceptance criteria
-   - Constraints and considerations
-   - Code examples when helpful
-4. User copies the generated specification and uses it with the MODIFY action
-
-**Context Template**: The feature uses `SPECIFY_context.md` which contains:
-- Instructions for analyzing user requests
-- Guidelines for generating detailed specifications
-- Output format requirements
-- Application context variables (APPLICATION_NAME, APPLICATION_FOLDER, REPO_GITHUB_URL)
-
-**Benefits**:
-- Saves time by eliminating manual specification writing
-- Reduces errors by ensuring all important aspects are covered
-- Produces better results through detailed, structured requirements
-- Serves as a learning tool for understanding technical specifications
-
-**Example Use Cases**:
-- "Add a contact form to the homepage"
-- "Change the login button color to blue"
-- "Fix the bug where users can't upload images"
-
-**Output Format**: Specifications include a summary box with:
-- Type (Feature/Bug Fix/Enhancement/Refactoring)
-- Complexity level (Low/Medium/High)
-- Estimated impact (files and components affected)
-- Risk level (Low/Medium/High)
-
-## Additional Operations
-
-### Check Status
-**Command**: `./deployApp.sh ps [USER_ID]`
-
-Returns JSON with:
-- Environment variables (USER_ID, USER_NAME, USER_EMAIL, HTTPS_PORT, HTTP_PORT, HTTPS_PORT1, HTTP_PORT1, HTTPS_PORT2, HTTP_PORT2, HTTPS_PORT3, HTTP_PORT3, HTTPS_PORT4, HTTP_PORT4, HTTPS_PORT5, HTTP_PORT5)
-- Docker compose status (IS_RUNNING or IS_NOT_RUNNING)
-- Active ports (extracted from running containers)
-- Git remote URLs
-
-**Implementation**:
-- Uses `docker container ls` with name pattern filtering
-- Extracts ports from running containers matching `${NAME_OF_APPLICATION}-.*-${USER_ID}-.*`
-- Returns all information in structured JSON format
-
-### Stop Services
-**Command**: `./deployApp.sh stop [USER_ID]`
-
-Stops all running containers for the specified user by:
-- Finding containers matching name pattern `${NAME_OF_APPLICATION}-.*-${USER_ID}-.*`
-- Stopping and removing containers using `docker stop` and `docker rm`
-
-### Restart Services
-**Command**: `./deployApp.sh restart [USER_ID]`
-
-Restarts all containers without rebuilding by:
-- Finding containers matching name pattern `${NAME_OF_APPLICATION}-.*-${USER_ID}-.*`
-- Using `docker restart` command on matching containers
-
-### View Logs
-**Command**: `./deployApp.sh logs [USER_ID]`
-
-Shows logs from all containers by:
-- Finding containers matching name pattern `${NAME_OF_APPLICATION}-.*-${USER_ID}-.*`
-- Displaying logs for each container separately with container name headers
-- Shows last 50 lines per container using `docker logs --tail=50`
-
-## Example Usage
+## Testing
 
 ```bash
-# Deploy application for user ID 1
-./deployApp.sh start 1 john john@example.com "John's Instance"
+# Backend (uses a SQLite file, ./test.db; no PostgreSQL needed)
+pytest
+pytest -m property        # Hypothesis property tests (also: -m unit, -m integration)
+pytest --cov=app --cov-report=html
 
-# Check status
-./deployApp.sh ps 1
-
-# View logs
-./deployApp.sh logs 1
-
-# Stop services
-./deployApp.sh stop 1
+# Frontend
+cd frontend
+npm test                  # vitest run
+npm run lint
+npm run build             # type-check + production build
 ```
 
-## Firewall Configuration (Optional)
+## Documentation
 
-If UFW is available, the deployment configures:
-- Allow HTTPS_PORT/tcp (main web interface)
-- Allow HTTP_PORT/tcp
-- Allow HTTPS_PORT1/tcp (if exists)
-- Allow HTTP_PORT1/tcp (if exists)
-- Allow HTTPS_PORT2/tcp (if exists)
-- Allow HTTP_PORT2/tcp (if exists)
-- Allow HTTPS_PORT3/tcp (if exists)
-- Allow HTTP_PORT3/tcp (if exists)
-- Allow HTTPS_PORT4/tcp (if exists)
-- Allow HTTP_PORT4/tcp (if exists)
-- Allow HTTPS_PORT5/tcp (if exists)
-- Allow HTTP_PORT5/tcp (if exists)
+| Document | Content |
+|----------|---------|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, lifecycle, roles, API reference, data model, frontend routes |
+| [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Environment variables |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Docker Compose, `deployApp.sh`, ports, TLS, nginx, migrations |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | Database access, backups, restore, admin recovery |
+| [docs/SECURITY.md](docs/SECURITY.md) | Authentication, 2FA, rate limits, GDPR, field encryption |
+| [docs/ORACLE_AI_MODULE.md](docs/ORACLE_AI_MODULE.md) | Oracle AI providers, RAG companion, ingestion |
+| [docs/DOCUMENTS.md](docs/DOCUMENTS.md) | Document space and document adapter |
+| [docs/PAYMENTS.md](docs/PAYMENTS.md) | Membership payments |
+| [scripts/README.md](scripts/README.md) | Script reference |
 
-Note: The script no longer resets firewall rules or changes default policies to avoid disrupting existing configurations.
+## License
 
-## Backup
-
-A backup script is created at `./scripts/backup.sh` that:
-- Backs up the PostgreSQL database using `pg_dump` against the running database container
-- Writes a gzip-compressed SQL dump to the host `backups/` directory
-- Keeps last 7 backups
-- Can be run manually or via cron
-- Uses the calculated project name pattern for container identification
+Apache 2.0 licence
