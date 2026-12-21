@@ -37,8 +37,8 @@ load_config
 # USER_NAME. When it is omitted entirely (e.g. "./deployApp.sh stop"), the
 # identity is auto-resolved by resolve_identity() from (in order):
 #   1. the current/parent folder names,
-#   2. the running docker containers,
-#   3. the opcp-explorer API.
+#   2. the opcp-explorer API,
+#   3. the running docker containers (fallback when the API is unreachable).
 COMMAND=${1:-help}
 
 # Keep the raw second argument so we can tell "not provided" from the default.
@@ -104,8 +104,8 @@ PORT_NAMES=(
 #  APPLICATION_NAME=opcp-workspace).
 #
 # Auto-resolution of USER_ID tries, in order:
-#   1. docker container names matching "*<APPLICATION_NAME>-<USER_ID>-<PORT>",
-#   2. the opcp-explorer API (looked up by user name).
+#   1. the opcp-explorer API (looked up by user name),
+#   2. docker container names matching "*<APPLICATION_NAME>-<USER_ID>-<PORT>".
 resolve_identity() {
     # APPLICATION_NAME = name of the current working directory.
     APPLICATION_NAME="$(basename "$PWD")"
@@ -130,16 +130,20 @@ resolve_identity() {
     fi
 
     if [[ "$need_user_id" -eq 1 ]]; then
+        # The opcp-explorer API is the source of truth for USER_ID. Docker
+        # container names are only a fallback (API unreachable): containers
+        # deployed earlier with a wrong USER_ID (e.g. the default 0) would
+        # otherwise keep that wrong value forever.
         local resolved
-        resolved="$(resolve_user_id_from_docker)"
+        resolved="$(resolve_user_id_from_api)"
         if [[ -n "$resolved" ]]; then
             USER_ID="$resolved"
-            log_info "Resolved USER_ID='${USER_ID}' from docker containers"
+            log_info "Resolved USER_ID='${USER_ID}' from opcp-explorer API"
         else
-            resolved="$(resolve_user_id_from_api)"
+            resolved="$(resolve_user_id_from_docker)"
             if [[ -n "$resolved" ]]; then
                 USER_ID="$resolved"
-                log_info "Resolved USER_ID='${USER_ID}' from opcp-explorer API"
+                log_info "Resolved USER_ID='${USER_ID}' from docker containers"
             else
                 log_warn "Could not resolve USER_ID from docker or API; falling back to USER_ID='${USER_ID}'"
             fi
@@ -193,7 +197,19 @@ resolve_user_id_from_api() {
     # "/users/id?username=<name>", which returns e.g. {"id":1,"username":"admin"}.
     # Try the configured base first, then the host of PUBLIC_BASE_URL from .env
     # (DOMAIN in .env.prod may not be the host serving the API).
-    local bases=("$OPCP_API_BASE") pub_host
+    # DOMAIN may be a comma-separated list (e.g. "a.fr, b.com"), which makes
+    # "https://${DOMAIN}/api" a malformed URL; try one base per domain instead.
+    local bases=() pub_host d
+    if [[ "$OPCP_API_BASE" == *,* ]]; then
+        local -a domains
+        IFS=',' read -ra domains <<< "$DOMAIN"
+        for d in "${domains[@]}"; do
+            d="$(echo "$d" | xargs)"
+            [[ -n "$d" ]] && bases+=("https://${d}/api")
+        done
+    else
+        bases+=("$OPCP_API_BASE")
+    fi
     if [[ -f .env ]]; then
         pub_host="$(sed -n 's/^PUBLIC_BASE_URL=//p' .env | tail -n1 | sed -E 's#^https?://([^/]+).*#\1#')"
         [[ -n "$pub_host" ]] && bases+=("https://${pub_host}/api")
